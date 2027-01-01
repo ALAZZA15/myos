@@ -161,20 +161,33 @@ disk AHCI.
 
 Jalankan `make run`, ketik `gui` pada shell serial, lalu tekan Enter. Desktop
 menggunakan wallpaper pengguna (`assets/wallpaper.rgb`), tema midnight/cyan,
-top bar PMM/disk/status, ikon berwarna, dan floating dock enam aplikasi:
-Terminal, Files, Task Manager, Disk Manager, Settings, dan AI Assistant.
-Ikon desktop dan dock memakai sprite RGBA berukuran kecil yang diambil dari
-lembar ikon `Icon.png` yang diberikan pengguna.
-Shortcut keyboard-nya `T`, `F`, `M`, `D`, `S`, dan `A`. Beberapa jendela dapat
-tetap terbuka sekaligus; klik jendela yang terlihat memfokuskan z-order,
+window decoration, dan enam aplikasi bernama Prompt, Vault, Pulse, Sectors,
+Tuner, dan EzAgent. Ikon desktop dan aplikasi memakai sprite RGBA yang sudah
+ada. Tombol `APPS` di top bar membuka menu cepat aplikasi; floating dock modern
+adalah preset awal.
+
+Tuner menyediakan dua preset dalam sesi GUI: **Modern Dock** (dock melayang
+terpusat dan top bar membulat) dan **Classic Panel** (panel atas/bawah penuh
+gaya desktop klasik). Pilihan dapat diganti langsung dengan mengklik kartunya;
+Modern Dock menjadi default setiap boot dan pilihan belum disimpan lintas boot.
+Dock dan menu cepat dapat membuka atau memfokuskan aplikasi, dan indikator
+aktif tetap muncul untuk aplikasi yang terbuka. Preset hanya mengubah tata
+letak, bukan backend atau status layanan.
+
+Shortcut keyboard aplikasi: `T`, `F`, `M`, `D`, `S`, dan `A`. Beberapa jendela
+dapat tetap terbuka sekaligus; klik jendela yang terlihat memfokuskan z-order,
 minimize/close menampilkan jendela berikutnya, dan title bar menyediakan drag,
 maximize/restore, serta close. Kontrol dan ikon dock memiliki hover state.
-`Esc` menutup jendela aktif atau keluar kembali ke shell jika tidak ada jendela.
+`Esc` menutup menu cepat, menutup jendela aktif, atau keluar kembali ke shell
+jika tidak ada jendela.
+
 Top bar diperbarui berkala dan hanya menampilkan data yang didukung: free PMM
-frame/rentang terkelola, estimasi beban CPU dari sampel tick PIT dan waktu
-`hlt`, status block device, serta status RTC, jaringan, Bluetooth, dan AI secara
-jujur. Estimasi CPU beresolusi rendah, bukan penghitung siklus perangkat keras.
-PMM range bukan laporan kapasitas RAM fisik terpasang.
+frame dan persentasenya dari rentang yang dikelola PMM, estimasi CPU dari
+selisih tick PIT/APIC dan tick idle, status ketersediaan block device, serta
+waktu CMOS RTC (`RTC N/A` jika tidak valid). PMM bukan kapasitas RAM fisik
+terpasang; estimasi CPU beresolusi rendah, bukan penghitung siklus hardware.
+Jaringan tampil `NET OFF`, Bluetooth `BT N/A`, dan AI `AI IDLE`, bukan status
+aktif palsu.
 
 Framebuffer merender satu frame penuh ke backbuffer di RAM lalu menyalinnya
 ke framebuffer saat render selesai. Ini menghindari gambar UI yang tersusun
@@ -218,18 +231,37 @@ Permissions serta menyatakan layanan yang belum tersedia.
     make run
 
 Di shell QEMU jalankan `gui`, lalu periksa wallpaper, status tanpa nilai
-rekaan, peluncuran keenam aplikasi dari dock/shortcut, hover/fokus z-order,
-drag, minimize, maximize/restore, close-to-reveal, navigasi keyboard di
-Terminal/File Manager, serta create/copy/rename file dan dialog delete.
-Dengan `make run-storage`, Disk Management juga dapat membaca disk GPT QEMU;
-format dari UI harus menampilkan prompt dan batal ketika jawaban `N`.
+rekaan, menu `APPS`, peluncuran keenam aplikasi dari menu/dock/shortcut,
+hover/fokus z-order, drag, minimize, maximize/restore, close-to-reveal,
+navigasi keyboard di Terminal/File Manager, serta create/copy/rename file dan
+dialog delete. Buka Tuner; klik kartu `CLASSIC PANEL` dan pastikan panel atas
+serta dock bawah berubah menjadi panel penuh, lalu klik `MODERN DOCK` untuk
+mengembalikan layout awal. Dengan `make run-storage`, Disk Management juga
+dapat membaca disk GPT QEMU; format dari UI harus menampilkan prompt dan batal
+ketika jawaban `N`.
 
 Kriteria GUI: wallpaper tampil dengan warna sesuai aset, layout tidak
 berkedip saat redraw, beberapa jendela dapat diurutkan fokusnya, kontrol dasar
 jendela bekerja, sprite ikon transparan tampil tanpa kotak latar, format dan
-penghapusan file memerlukan persetujuan, dan metrik/perangkat yang belum punya
-backend tetap ditandai tidak tersedia.
-Batasan saat ini: RTC dan indikator CPU/network/Bluetooth live belum tersedia.
+penghapusan file memerlukan persetujuan, kedua preset dapat dipilih di Tuner,
+serta metrik/perangkat yang belum punya backend tetap ditandai tidak tersedia.
+
+### Tahap B — status
+
+**Bagian 1 (persistent storage/filesystem) telah lulus uji QEMU** pada disk
+image uji terpisah: AHCI mendeteksi disk 64 MiB, GPT primer tervalidasi,
+MyOSFS diformat dengan konfirmasi, dan berkas uji tetap terbaca setelah reboot.
+Penolakan konfirmasi hapus membiarkan berkas tetap ada; persetujuan menghapusnya.
+Jalankan kembali langkah pada bagian [Tahap 3: penyimpanan persisten](#tahap-3-penyimpanan-persisten)
+untuk mengulang tes dengan image yang tidak berisi data penting.
+
+**Bagian 2 (Desktop Shell) telah diuji di QEMU** pada framebuffer 1024x768:
+RTC CMOS menampilkan jam valid, top bar melaporkan nilai PMM/CPU dan status
+layanan yang tersedia, menu cepat membuka aplikasi, dan kedua preset Tuner
+berhasil diganti bolak-balik. Preset default adalah Modern Dock dan belum
+persisten lintas boot. Status jaringan, Bluetooth, dan AI tetap OFF/N/A/IDLE
+karena backend-nya belum tersedia. Bagian ini tidak menambahkan dukungan
+pembuatan atau penghapusan partisi GPT.
 
 Uji userspace: `user-test` menjalankan program Ring 3 yang menggunakan syscall
 console dan MyOSFS (write, read, list), memastikan syscall delete ditolak

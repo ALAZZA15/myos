@@ -22,6 +22,7 @@ mod mouse;
 mod myosfs;
 pub mod pci;
 mod pmm;
+mod rtc;
 mod scheduler;
 mod shell;
 mod syscall;

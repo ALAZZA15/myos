@@ -25,6 +25,14 @@ const COLOR_PANEL_LIGHT: (u8, u8, u8) = (51, 65, 85);
 const COLOR_TEXT: (u8, u8, u8) = (248, 250, 252);
 const COLOR_MUTED: (u8, u8, u8) = (148, 163, 184);
 const COLOR_ACCENT: (u8, u8, u8) = (56, 189, 248);
+const APP_MENU_BUTTON_X: usize = 144;
+const APP_MENU_BUTTON_WIDTH: usize = 54;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum LayoutPreset {
+    ModernDock,
+    ClassicPanel,
+}
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum App {
@@ -35,6 +43,26 @@ enum App {
     Settings,
     Ai,
 }
+
+fn app_name(app: App) -> &'static str {
+    match app {
+        App::Terminal => "PROMPT",
+        App::Files => "VAULT",
+        App::Tasks => "PULSE",
+        App::Disks => "SECTORS",
+        App::Settings => "TUNER",
+        App::Ai => "EZAGENT",
+    }
+}
+
+const DESKTOP_APPS: [App; 6] = [
+    App::Terminal,
+    App::Files,
+    App::Tasks,
+    App::Disks,
+    App::Settings,
+    App::Ai,
+];
 
 impl App {
     const fn index(self) -> usize {
@@ -578,6 +606,8 @@ struct Desktop {
     terminal: Terminal,
     files: FilesApp,
     task_tab: usize,
+    layout_preset: LayoutPreset,
+    app_menu_open: bool,
     pending_end_task: Option<u32>,
     task_message: &'static str,
     cpu_last_tick: u64,
@@ -613,6 +643,8 @@ impl Desktop {
             terminal: Terminal::new(),
             files: FilesApp::new(),
             task_tab: 0,
+            layout_preset: LayoutPreset::ModernDock,
+            app_menu_open: false,
             pending_end_task: None,
             task_message: "SELECT A PROCESS TO END",
             cpu_last_tick: crate::timer::ticks(),
@@ -642,6 +674,7 @@ impl Desktop {
     }
 
     fn open(&mut self, app: App, width: usize, height: usize) {
+        self.app_menu_open = false;
         if let Some(current) = self.app {
             self.saved_windows[current.index()] = Some(self.window_bounds());
         }
@@ -666,7 +699,7 @@ impl Desktop {
             self.normal_x = (((width - self.normal_width) / 2) as i32 + cascade)
                 .min((width - self.normal_width) as i32);
             self.normal_y = (((height - self.normal_height) / 2) as i32 + cascade)
-                .min((height - DOCK_HEIGHT - self.normal_height) as i32);
+                .min((height - self.dock_height() - self.normal_height) as i32);
             self.window_x = self.normal_x;
             self.window_y = self.normal_y;
             self.window_width = self.normal_width;
@@ -724,6 +757,13 @@ impl Desktop {
         self.window_order[..self.window_count].contains(&Some(app))
     }
 
+    fn dock_height(&self) -> usize {
+        match self.layout_preset {
+            LayoutPreset::ModernDock => DOCK_HEIGHT,
+            LayoutPreset::ClassicPanel => 44,
+        }
+    }
+
     fn close_active(&mut self, minimize: bool) {
         let Some(app) = self.app else {
             return;
@@ -770,7 +810,7 @@ impl Desktop {
             self.window_x = 12;
             self.window_y = TOPBAR_HEIGHT as i32 + 8;
             self.window_width = width.saturating_sub(24);
-            self.window_height = height.saturating_sub(TOPBAR_HEIGHT + DOCK_HEIGHT + 16);
+            self.window_height = height.saturating_sub(TOPBAR_HEIGHT + self.dock_height() + 16);
             self.maximized = true;
         }
         self.save_active_bounds();
@@ -813,6 +853,10 @@ pub fn run() -> Result<(), &'static str> {
 
         if let Some(key) = keyboard::try_read_char() {
             match key {
+                0x1B if desktop.app_menu_open => {
+                    desktop.app_menu_open = false;
+                    needs_redraw = true;
+                }
                 0x1B if desktop.app == Some(App::Tasks) && desktop.pending_end_task.is_some() => {
                     confirm_end_task(&mut desktop, false);
                     needs_redraw = true;
@@ -935,7 +979,20 @@ pub fn run() -> Result<(), &'static str> {
 }
 
 fn hover_sensitive(desktop: &Desktop, mouse: mouse::MouseState, height: usize) -> bool {
-    if mouse.y >= height as i32 - DOCK_HEIGHT as i32 {
+    if (8..36).contains(&mouse.y)
+        && (APP_MENU_BUTTON_X as i32..(APP_MENU_BUTTON_X + APP_MENU_BUTTON_WIDTH) as i32)
+            .contains(&mouse.x)
+    {
+        return true;
+    }
+    if desktop.app_menu_open && app_menu_app_at(mouse.x, mouse.y).is_some() {
+        return true;
+    }
+    let dock_height = match desktop.layout_preset {
+        LayoutPreset::ModernDock => DOCK_HEIGHT,
+        LayoutPreset::ClassicPanel => 44,
+    };
+    if mouse.y >= height as i32 - dock_height as i32 {
         return true;
     }
     let Some(app) = desktop.app else {
@@ -1023,9 +1080,27 @@ fn handle_click(
 ) -> bool {
     let x = mouse.x;
     let y = mouse.y;
-    let dock_y = height as i32 - DOCK_HEIGHT as i32;
+    if (8..36).contains(&y)
+        && (APP_MENU_BUTTON_X as i32..(APP_MENU_BUTTON_X + APP_MENU_BUTTON_WIDTH) as i32)
+            .contains(&x)
+    {
+        desktop.app_menu_open = !desktop.app_menu_open;
+        return true;
+    }
+    if desktop.app_menu_open {
+        if let Some(app) = app_menu_app_at(x, y) {
+            desktop.open(app, width, height);
+            return true;
+        }
+        desktop.app_menu_open = false;
+    }
+    let dock_height = match desktop.layout_preset {
+        LayoutPreset::ModernDock => DOCK_HEIGHT,
+        LayoutPreset::ClassicPanel => 44,
+    };
+    let dock_y = height as i32 - dock_height as i32;
     if y >= dock_y
-        && let Some(app) = dock_app_at(x, width)
+        && let Some(app) = dock_app_at(x, width, desktop.layout_preset)
     {
         desktop.open(app, width, height);
         return true;
@@ -1085,6 +1160,7 @@ fn handle_click(
         Some(App::Files) => handle_files_click(desktop, mouse),
         Some(App::Tasks) => handle_tasks_click(desktop, mouse),
         Some(App::Disks) => handle_disks_click(desktop, mouse),
+        Some(App::Settings) => handle_tuner_click(desktop, mouse, width, height),
         _ => false,
     }
 }
@@ -1146,6 +1222,43 @@ fn handle_files_click(desktop: &mut Desktop, mouse: mouse::MouseState) -> bool {
         return true;
     }
     false
+}
+
+fn handle_tuner_click(
+    desktop: &mut Desktop,
+    mouse: mouse::MouseState,
+    width: usize,
+    height: usize,
+) -> bool {
+    let left = desktop.window_x;
+    let top = desktop.window_y;
+    let midpoint = left + desktop.window_width as i32 / 2;
+    if (top + 112..top + 148).contains(&mouse.y) {
+        if (left + 26..midpoint - 4).contains(&mouse.x) {
+            set_layout_preset(desktop, LayoutPreset::ModernDock, width, height);
+            return true;
+        }
+        if (midpoint + 4..left + desktop.window_width as i32 - 26).contains(&mouse.x) {
+            set_layout_preset(desktop, LayoutPreset::ClassicPanel, width, height);
+            return true;
+        }
+    }
+    false
+}
+
+fn set_layout_preset(desktop: &mut Desktop, preset: LayoutPreset, width: usize, height: usize) {
+    desktop.layout_preset = preset;
+    if desktop.maximized {
+        desktop.window_width = width.saturating_sub(24);
+        desktop.window_height = height.saturating_sub(TOPBAR_HEIGHT + desktop.dock_height() + 16);
+    } else {
+        let max_y = height
+            .saturating_sub(desktop.dock_height() + desktop.window_height)
+            .max(TOPBAR_HEIGHT);
+        desktop.window_y = desktop.window_y.min(max_y as i32);
+        desktop.normal_y = desktop.window_y;
+    }
+    desktop.save_active_bounds();
 }
 
 fn handle_tasks_click(desktop: &mut Desktop, mouse: mouse::MouseState) -> bool {
@@ -1253,29 +1366,17 @@ fn confirm_format(desktop: &mut Desktop, confirm: bool) {
     }
 }
 
-fn dock_app_at(x: i32, width: usize) -> Option<App> {
-    const BUTTON: i32 = 48;
-    const GAP: i32 = 10;
-    const COUNT: i32 = 6;
-    let total = COUNT * BUTTON + (COUNT - 1) * GAP;
-    let start = (width as i32 - total) / 2;
-    let offset = x - start;
-    if offset < 0 || offset >= total {
+fn dock_app_at(x: i32, width: usize, preset: LayoutPreset) -> Option<App> {
+    let (start, button, gap) = dock_geometry(width, preset);
+    let offset = x - start as i32;
+    if offset < 0 || offset >= (DESKTOP_APPS.len() * (button + gap) - gap) as i32 {
         return None;
     }
-    let index = offset / (BUTTON + GAP);
-    if offset % (BUTTON + GAP) >= BUTTON {
+    let index = offset as usize / (button + gap);
+    if offset as usize % (button + gap) >= button {
         return None;
     }
-    match index {
-        0 => Some(App::Terminal),
-        1 => Some(App::Files),
-        2 => Some(App::Tasks),
-        3 => Some(App::Disks),
-        4 => Some(App::Settings),
-        5 => Some(App::Ai),
-        _ => None,
-    }
+    DESKTOP_APPS.get(index).copied()
 }
 
 fn desktop_app_at(x: i32, y: i32) -> Option<App> {
@@ -1293,6 +1394,29 @@ fn desktop_app_at(x: i32, y: i32) -> Option<App> {
     }
 }
 
+fn app_menu_app_at(x: i32, y: i32) -> Option<App> {
+    let left = APP_MENU_BUTTON_X as i32;
+    let top = 44;
+    if !(left..left + 178).contains(&x) || !(top..top + 6 * 26 + 8).contains(&y) {
+        return None;
+    }
+    let row = ((y - top - 4) / 26) as usize;
+    DESKTOP_APPS.get(row).copied()
+}
+
+fn dock_geometry(width: usize, preset: LayoutPreset) -> (usize, usize, usize) {
+    let (button, gap) = match preset {
+        LayoutPreset::ModernDock => (48, 8),
+        LayoutPreset::ClassicPanel => (42, 5),
+    };
+    let total = DESKTOP_APPS.len() * button + (DESKTOP_APPS.len() - 1) * gap;
+    let start = match preset {
+        LayoutPreset::ModernDock => width.saturating_sub(total) / 2,
+        LayoutPreset::ClassicPanel => 54.min(width.saturating_sub(total)),
+    };
+    (start, button, gap)
+}
+
 fn move_window(
     desktop: &mut Desktop,
     mouse: mouse::MouseState,
@@ -1306,7 +1430,7 @@ fn move_window(
         return false;
     };
     let max_x = (width - desktop.window_width) as i32;
-    let max_y = (height - DOCK_HEIGHT - desktop.window_height).max(TOPBAR_HEIGHT) as i32;
+    let max_y = (height - desktop.dock_height() - desktop.window_height).max(TOPBAR_HEIGHT) as i32;
     let next_x = (mouse.x - offset_x).clamp(0, max_x);
     let next_y = (mouse.y - offset_y).clamp(TOPBAR_HEIGHT as i32, max_y);
     let moved = next_x != desktop.window_x || next_y != desktop.window_y;
@@ -1326,7 +1450,7 @@ fn redraw(desktop: &Desktop, mouse: mouse::MouseState) {
         0
     };
     framebuffer::with(|screen| {
-        draw_background(screen, desktop.cpu_usage);
+        draw_background(screen, desktop);
         draw_desktop_icons(screen, desktop.app);
         draw_dock(screen, desktop, mouse);
         for app in desktop.window_order[..desktop.window_count]
@@ -1338,11 +1462,12 @@ fn redraw(desktop: &Desktop, mouse: mouse::MouseState) {
                 draw_window(screen, desktop, app, bounds, &entries, file_count, mouse);
             }
         }
+        draw_app_menu(screen, desktop, mouse);
         toggle_cursor(screen, mouse.x, mouse.y);
     });
 }
 
-fn draw_background(screen: &mut Framebuffer, cpu_usage: Option<u8>) {
+fn draw_background(screen: &mut Framebuffer, desktop: &Desktop) {
     let width = screen.width();
     let height = screen.height();
     screen.fill(COLOR_BG);
@@ -1356,15 +1481,21 @@ fn draw_background(screen: &mut Framebuffer, cpu_usage: Option<u8>) {
         WALLPAPER,
     );
 
-    draw_rounded_rect(
-        screen,
-        12,
-        8,
-        width.saturating_sub(24),
-        32,
-        10,
-        (15, 23, 42),
-    );
+    match desktop.layout_preset {
+        LayoutPreset::ModernDock => draw_rounded_rect(
+            screen,
+            12,
+            8,
+            width.saturating_sub(24),
+            32,
+            10,
+            (15, 23, 42),
+        ),
+        LayoutPreset::ClassicPanel => {
+            screen.fill_rect(0, 0, width, TOPBAR_HEIGHT, (30, 41, 59));
+            screen.fill_rect(0, TOPBAR_HEIGHT - 1, width, 1, (71, 85, 105));
+        }
+    }
     draw_rounded_rect(screen, 20, 16, 16, 16, 5, COLOR_ACCENT);
     screen.draw_text_scaled(25, 21, "M", COLOR_BG, 1);
     screen.draw_text_scaled(43, 20, "MYOS", COLOR_TEXT, 1);
@@ -1372,52 +1503,171 @@ fn draw_background(screen: &mut Framebuffer, cpu_usage: Option<u8>) {
 
     let (managed, free) = crate::pmm::stats();
     let free_mb = free as u64 * 4 / 1024;
-    let total_mb = managed as u64 * 4 / 1024;
     let free_percent = if managed == 0 {
         0
     } else {
         free.saturating_mul(100) / managed
     };
-    screen.draw_text(84, 20, "PMM", COLOR_MUTED);
-    draw_u64(screen, 108, 20, free_mb, &mut [0; 20], COLOR_TEXT);
-    let mut cursor = 108 + decimal_digits(free_mb) * 6;
-    screen.draw_text(cursor, 20, "MB FREE /", COLOR_MUTED);
-    cursor += 54;
-    draw_u64(screen, cursor, 20, total_mb, &mut [0; 20], COLOR_TEXT);
-    cursor += decimal_digits(total_mb) * 6;
-    screen.draw_text(cursor, 20, "MB RANGE", COLOR_MUTED);
-    cursor += 54;
-    cursor += draw_cpu_status(screen, cursor, 20, cpu_usage) + 8;
-    screen.draw_text(
-        cursor,
-        20,
-        if crate::block::device().is_some() {
-            "DISK AHCI"
+    let active_app = desktop.app.map(app_name).unwrap_or("DESKTOP");
+    screen.fill_rect(136, 16, 1, 16, COLOR_PANEL_LIGHT);
+    screen.draw_text(84, 20, active_app, COLOR_TEXT);
+    draw_rounded_rect(
+        screen,
+        APP_MENU_BUTTON_X,
+        11,
+        APP_MENU_BUTTON_WIDTH,
+        22,
+        6,
+        if desktop.app_menu_open {
+            COLOR_PANEL_LIGHT
         } else {
-            "DISK N/A"
+            (51, 65, 85)
         },
-        COLOR_MUTED,
     );
-    cursor += 60;
+    screen.draw_text(APP_MENU_BUTTON_X + 9, 18, "APPS v", COLOR_TEXT);
+
+    if width >= 640 {
+        let clock_x = width / 2 - 33;
+        screen.fill_rect(clock_x.saturating_sub(12), 16, 1, 16, COLOR_PANEL_LIGHT);
+        draw_rtc_clock(screen, clock_x, 20);
+    }
+
+    if width >= 900 {
+        draw_topbar_metrics(
+            screen,
+            width.saturating_sub(384),
+            20,
+            desktop.cpu_usage,
+            free_mb,
+            free_percent,
+            crate::block::device().is_some(),
+        );
+    } else {
+        draw_cpu_metric(screen, width.saturating_sub(72), 20, desktop.cpu_usage);
+    }
+}
+
+fn draw_topbar_metrics(
+    screen: &mut Framebuffer,
+    x: usize,
+    y: usize,
+    cpu_usage: Option<u8>,
+    free_mb: u64,
+    free_percent: usize,
+    has_disk: bool,
+) {
+    let mut cursor = draw_cpu_metric(screen, x, y, cpu_usage) + 8;
+    screen.draw_text(cursor, y, "PMM", COLOR_MUTED);
+    cursor += 24;
+    draw_u64(screen, cursor, y, free_mb, &mut [0; 20], COLOR_TEXT);
+    cursor += decimal_digits(free_mb) * 6;
+    screen.draw_text(cursor, y, "M", COLOR_MUTED);
+    cursor += 12;
     draw_u64(
         screen,
         cursor,
-        20,
+        y,
         free_percent as u64,
         &mut [0; 20],
         COLOR_TEXT,
     );
     cursor += decimal_digits(free_percent as u64) * 6;
-    screen.draw_text(cursor, 20, "PCT FREE", COLOR_MUTED);
-    let middle = width / 2;
-    screen.fill_rect(middle.saturating_sub(62), 16, 1, 16, COLOR_PANEL_LIGHT);
-    screen.draw_text(middle.saturating_sub(52), 20, "RTC N/A", COLOR_TEXT);
+    screen.draw_text(cursor, y, "%FREE", COLOR_MUTED);
+    cursor += 36;
     screen.draw_text(
-        width.saturating_sub(256),
-        20,
-        "NET OFFLINE  BT N/A  AI IDLE",
+        cursor,
+        y,
+        if has_disk { "DISK AHCI" } else { "DISK N/A" },
         COLOR_MUTED,
     );
+    cursor += 60;
+    screen.draw_text(cursor, y, "NET OFF", COLOR_MUTED);
+    cursor += 48;
+    screen.draw_text(cursor, y, "BT N/A", COLOR_MUTED);
+    cursor += 42;
+    screen.draw_text(cursor, y, "AI IDLE", COLOR_MUTED);
+}
+
+fn draw_cpu_metric(screen: &mut Framebuffer, x: usize, y: usize, usage: Option<u8>) -> usize {
+    screen.draw_text(x, y, "CPU", COLOR_MUTED);
+    let value_x = x + 24;
+    if let Some(usage) = usage {
+        draw_u64(screen, value_x, y, usage as u64, &mut [0; 20], COLOR_TEXT);
+        screen.draw_text(
+            value_x + decimal_digits(usage as u64) * 6,
+            y,
+            "%",
+            COLOR_MUTED,
+        );
+        value_x + decimal_digits(usage as u64) * 6 + 12
+    } else {
+        screen.draw_text(value_x, y, "N/A", COLOR_MUTED);
+        value_x + 30
+    }
+}
+
+fn draw_rtc_clock(screen: &mut Framebuffer, x: usize, y: usize) {
+    let Some(time) = crate::rtc::read_time() else {
+        screen.draw_text(x, y, "RTC N/A", COLOR_MUTED);
+        return;
+    };
+    let hour = time.hours;
+    let bytes = [
+        b'0' + hour / 10,
+        b'0' + hour % 10,
+        b':',
+        b'0' + time.minutes / 10,
+        b'0' + time.minutes % 10,
+        b':',
+        b'0' + time.seconds / 10,
+        b'0' + time.seconds % 10,
+    ];
+    let clock = core::str::from_utf8(&bytes).unwrap_or("RTC N/A");
+    screen.draw_text(x, y, clock, COLOR_TEXT);
+}
+
+fn draw_app_menu(screen: &mut Framebuffer, desktop: &Desktop, mouse: mouse::MouseState) {
+    if !desktop.app_menu_open {
+        return;
+    }
+    let x = APP_MENU_BUTTON_X;
+    let y = 44;
+    let width = 178;
+    let height = 6 * 26 + 8;
+    draw_rounded_rect(screen, x + 2, y + 3, width, height, 10, (8, 14, 27));
+    draw_rounded_rect(screen, x, y, width, height, 10, (30, 41, 59));
+    for (index, app) in DESKTOP_APPS.iter().copied().enumerate() {
+        let row_y = y + 4 + index * 26;
+        let hovered = (x as i32..(x + width) as i32).contains(&mouse.x)
+            && (row_y as i32..(row_y + 24) as i32).contains(&mouse.y);
+        if hovered || desktop.app == Some(app) {
+            draw_rounded_rect(
+                screen,
+                x + 5,
+                row_y,
+                width - 10,
+                23,
+                5,
+                if hovered {
+                    COLOR_PANEL_LIGHT
+                } else {
+                    (41, 58, 78)
+                },
+            );
+        }
+        screen
+            .blit_rgba32_scaled(
+                x + 11,
+                row_y + 3,
+                18,
+                18,
+                ICON_WIDTH,
+                ICON_HEIGHT,
+                app_icon(app),
+            )
+            .expect("embedded application icon has a fixed RGBA size");
+        screen.draw_text(x + 39, row_y + 8, app_name(app), COLOR_TEXT);
+    }
 }
 
 fn draw_cpu_status(screen: &mut Framebuffer, x: usize, y: usize, usage: Option<u8>) -> usize {
@@ -1439,12 +1689,12 @@ fn draw_cpu_status(screen: &mut Framebuffer, x: usize, y: usize, usage: Option<u
 
 fn draw_desktop_icons(screen: &mut Framebuffer, active: Option<App>) {
     let apps = [
-        (App::Terminal, "TERMINAL"),
-        (App::Files, "FILES"),
-        (App::Tasks, "TASKS"),
-        (App::Disks, "DISKS"),
-        (App::Settings, "SETTINGS"),
-        (App::Ai, "AI ASSISTANT"),
+        (App::Terminal, "PROMPT"),
+        (App::Files, "VAULT"),
+        (App::Tasks, "PULSE"),
+        (App::Disks, "SECTORS"),
+        (App::Settings, "TUNER"),
+        (App::Ai, "EZAGENT"),
     ];
     for (index, (app, label)) in apps.iter().enumerate() {
         draw_icon(
@@ -1483,49 +1733,65 @@ fn draw_icon(screen: &mut Framebuffer, x: usize, y: usize, label: &str, app: App
 
 fn draw_dock(screen: &mut Framebuffer, desktop: &Desktop, mouse: mouse::MouseState) {
     let width = screen.width();
-    let y = screen.height() - DOCK_HEIGHT;
-    const BUTTON: usize = 48;
-    const GAP: usize = 8;
-    let apps = [
-        App::Terminal,
-        App::Files,
-        App::Tasks,
-        App::Disks,
-        App::Settings,
-        App::Ai,
-    ];
-    let total = apps.len() * BUTTON + (apps.len() - 1) * GAP;
-    let start = width.saturating_sub(total) / 2;
-    draw_rounded_rect(
-        screen,
-        start.saturating_sub(10),
-        y + 3,
-        total + 20,
-        DOCK_HEIGHT - 8,
-        14,
-        (15, 23, 42),
-    );
-    for (index, app) in apps.iter().enumerate() {
-        let x = start + index * (BUTTON + GAP);
-        let hovered = (mouse.x >= x as i32 && mouse.x < (x + BUTTON) as i32)
-            && (mouse.y >= (y + 4) as i32 && mouse.y < (y + 54) as i32);
+    let (start, button, gap) = dock_geometry(width, desktop.layout_preset);
+    let (y, panel_height, icon_width, icon_height) = match desktop.layout_preset {
+        LayoutPreset::ModernDock => (screen.height() - DOCK_HEIGHT, DOCK_HEIGHT - 8, 38, 34),
+        LayoutPreset::ClassicPanel => (screen.height() - 44, 44, 30, 27),
+    };
+    let total = DESKTOP_APPS.len() * button + (DESKTOP_APPS.len() - 1) * gap;
+    if desktop.layout_preset == LayoutPreset::ModernDock {
+        draw_rounded_rect(
+            screen,
+            start.saturating_sub(10),
+            y + 3,
+            total + 20,
+            panel_height,
+            14,
+            (15, 23, 42),
+        );
+    } else {
+        screen.fill_rect(0, y, width, panel_height, (30, 41, 59));
+        screen.fill_rect(0, y, width, 1, (71, 85, 105));
+    }
+    for (index, app) in DESKTOP_APPS.iter().enumerate() {
+        let x = start + index * (button + gap);
+        let hovered = (mouse.x >= x as i32 && mouse.x < (x + button) as i32)
+            && (mouse.y >= (y + 4) as i32
+                && mouse.y
+                    < (y + if desktop.layout_preset == LayoutPreset::ModernDock {
+                        54
+                    } else {
+                        40
+                    }) as i32);
         if hovered || desktop.app == Some(*app) {
             draw_rounded_rect(
                 screen,
                 x,
-                y + if hovered { 5 } else { 8 },
-                BUTTON,
-                42,
-                11,
+                y + if hovered { 5 } else { 7 },
+                button,
+                if desktop.layout_preset == LayoutPreset::ModernDock {
+                    42
+                } else {
+                    32
+                },
+                if desktop.layout_preset == LayoutPreset::ModernDock {
+                    11
+                } else {
+                    6
+                },
                 COLOR_PANEL_LIGHT,
             );
         }
         screen
             .blit_rgba32_scaled(
-                x + 5,
-                y + 10,
-                38,
-                34,
+                x + (button - icon_width) / 2,
+                y + if desktop.layout_preset == LayoutPreset::ModernDock {
+                    10
+                } else {
+                    8
+                },
+                icon_width,
+                icon_height,
                 ICON_WIDTH,
                 ICON_HEIGHT,
                 app_icon(*app),
@@ -1534,9 +1800,13 @@ fn draw_dock(screen: &mut Framebuffer, desktop: &Desktop, mouse: mouse::MouseSta
         if desktop.is_open(*app) {
             draw_rounded_rect(
                 screen,
-                x + 18,
-                y + 48,
-                12,
+                x + button / 2 - 5,
+                y + if desktop.layout_preset == LayoutPreset::ModernDock {
+                    48
+                } else {
+                    36
+                },
+                10,
                 3,
                 1,
                 if desktop.app == Some(*app) {
@@ -1563,12 +1833,12 @@ fn draw_window(
     let width = bounds.width;
     let height = bounds.height;
     let title = match app {
-        App::Terminal => "TERMINAL",
-        App::Files => "MYOS FILES",
-        App::Tasks => "TASK MANAGER",
-        App::Disks => "DISK MANAGEMENT",
-        App::Settings => "SETTINGS",
-        App::Ai => "AI ASSISTANT",
+        App::Terminal => "PROMPT",
+        App::Files => "VAULT",
+        App::Tasks => "PULSE",
+        App::Disks => "SECTORS",
+        App::Settings => "TUNER",
+        App::Ai => "EZAGENT",
     };
     draw_rounded_rect(screen, x + 5, y + 7, width, height, 12, (5, 8, 16));
     draw_rounded_rect(
@@ -1674,7 +1944,7 @@ fn draw_window(
             mouse,
         ),
         App::Disks => draw_disks(screen, desktop, x, y, width, height),
-        App::Settings => draw_settings(screen, x, y, width),
+        App::Settings => draw_settings(screen, desktop, x, y, width),
         App::Ai => draw_ai(screen, x, y, width, height),
     }
 }
@@ -2660,17 +2930,58 @@ fn draw_disks(
     }
 }
 
-fn draw_settings(screen: &mut Framebuffer, x: usize, y: usize, width: usize) {
+fn draw_settings(screen: &mut Framebuffer, desktop: &Desktop, x: usize, y: usize, width: usize) {
     draw_rounded_rect(
         screen,
         x + 2,
         y + 42,
         width.saturating_sub(4),
-        350,
+        370,
         8,
         (15, 23, 42),
     );
-    screen.draw_text(x + 22, y + 60, "SYSTEM SETTINGS", COLOR_ACCENT);
+    screen.draw_text(x + 22, y + 58, "TUNER  /  DESKTOP LAYOUT", COLOR_ACCENT);
+    let left_selected = desktop.layout_preset == LayoutPreset::ModernDock;
+    let right_selected = desktop.layout_preset == LayoutPreset::ClassicPanel;
+    let middle = x + width / 2;
+    draw_rounded_rect(
+        screen,
+        x + 18,
+        y + 82,
+        width.saturating_sub(36),
+        66,
+        8,
+        COLOR_PANEL,
+    );
+    screen.draw_text(x + 30, y + 88, "DESKTOP PRESET", COLOR_MUTED);
+    draw_rounded_rect(
+        screen,
+        x + 26,
+        y + 108,
+        middle.saturating_sub(x + 34),
+        30,
+        6,
+        if left_selected {
+            (14, 116, 144)
+        } else {
+            COLOR_PANEL_LIGHT
+        },
+    );
+    screen.draw_text(x + 38, y + 119, "MODERN DOCK", COLOR_TEXT);
+    draw_rounded_rect(
+        screen,
+        middle + 4,
+        y + 108,
+        width.saturating_sub(width / 2 + 30),
+        30,
+        6,
+        if right_selected {
+            (14, 116, 144)
+        } else {
+            COLOR_PANEL_LIGHT
+        },
+    );
+    screen.draw_text(middle + 16, y + 119, "CLASSIC PANEL", COLOR_TEXT);
     let rows = [
         ("DISPLAY", "FIXED FRAMEBUFFER MODE"),
         ("NETWORK", "NOT AVAILABLE - WAITING FOR PHASE 5"),
@@ -2679,18 +2990,18 @@ fn draw_settings(screen: &mut Framebuffer, x: usize, y: usize, width: usize) {
         ("AI PERMISSIONS", "NOT AVAILABLE - WAITING FOR PHASE 9"),
     ];
     for (index, (label, status)) in rows.iter().enumerate() {
-        let row_y = y + 84 + index * 52;
+        let row_y = y + 158 + index * 40;
         draw_rounded_rect(
             screen,
             x + 18,
             row_y,
             width.saturating_sub(36),
-            42,
+            36,
             7,
             COLOR_PANEL,
         );
-        screen.draw_text(x + 30, row_y + 8, label, COLOR_TEXT);
-        screen.draw_text(x + 30, row_y + 24, status, COLOR_MUTED);
+        screen.draw_text(x + 30, row_y + 5, label, COLOR_TEXT);
+        screen.draw_text(x + 30, row_y + 20, status, COLOR_MUTED);
     }
 }
 
