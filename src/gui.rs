@@ -195,7 +195,7 @@ impl Terminal {
 
         match command {
             "" => {}
-            "help" => self.push_line("help ls cat write rm clear myosfs"),
+            "help" => self.push_line("help ls cat write rm exec clear myosfs"),
             "clear" => self.clear(),
             "echo" => self.push_text(argument),
             "myosfs" => self.push_line(vfs::FILESYSTEM_NAME),
@@ -229,8 +229,35 @@ impl Terminal {
                 self.push_line("type YES on the next line to confirm deletion");
             }
             "rm" => self.push_line("usage: rm <name>"),
+            "exec" if argument.is_empty() => {
+                self.push_line("usage: exec <initrd-name-or-elf-file>")
+            }
+            "exec" => match crate::user::builtin_process_image(argument) {
+                Ok(Some(image)) => start_terminal_process(self, argument, image),
+                Ok(None) => {
+                    let mut contents = match file_buffer() {
+                        Ok(contents) => contents,
+                        Err(error) => {
+                            self.push_line(fs_error_text(error));
+                            return;
+                        }
+                    };
+                    match vfs::read(argument, &mut contents) {
+                        Ok(size) => start_terminal_process(self, argument, &contents[..size]),
+                        Err(error) => self.push_line(fs_error_text(error)),
+                    }
+                }
+                Err(error) => self.push_line(error),
+            },
             _ => self.push_line("unknown command"),
         }
+    }
+}
+
+fn start_terminal_process(terminal: &mut Terminal, name: &str, image: &[u8]) {
+    match crate::scheduler::spawn_elf(name, image) {
+        Ok(_) => terminal.push_line("process started; inspect Pulse > Processes"),
+        Err(error) => terminal.push_line(error),
     }
 }
 
@@ -551,6 +578,8 @@ struct Desktop {
     terminal: Terminal,
     files: FilesApp,
     task_tab: usize,
+    pending_end_task: Option<u32>,
+    task_message: &'static str,
     cpu_last_tick: u64,
     cpu_last_idle: u64,
     cpu_usage: Option<u8>,
@@ -584,6 +613,8 @@ impl Desktop {
             terminal: Terminal::new(),
             files: FilesApp::new(),
             task_tab: 0,
+            pending_end_task: None,
+            task_message: "SELECT A PROCESS TO END",
             cpu_last_tick: crate::timer::ticks(),
             cpu_last_idle: crate::interrupts::idle_ticks(),
             cpu_usage: None,
@@ -782,6 +813,10 @@ pub fn run() -> Result<(), &'static str> {
 
         if let Some(key) = keyboard::try_read_char() {
             match key {
+                0x1B if desktop.app == Some(App::Tasks) && desktop.pending_end_task.is_some() => {
+                    confirm_end_task(&mut desktop, false);
+                    needs_redraw = true;
+                }
                 0x1B if desktop.app == Some(App::Files) && desktop.files.rename_mode => {
                     let _ = handle_files_key(&mut desktop.files, 0x1B);
                     needs_redraw = true;
@@ -831,6 +866,18 @@ pub fn run() -> Result<(), &'static str> {
                 }
                 b'a' | b'A' if desktop.app.is_none() => {
                     desktop.open(App::Ai, width, height);
+                    needs_redraw = true;
+                }
+                b'y' | b'Y'
+                    if desktop.app == Some(App::Tasks) && desktop.pending_end_task.is_some() =>
+                {
+                    confirm_end_task(&mut desktop, true);
+                    needs_redraw = true;
+                }
+                b'n' | b'N'
+                    if desktop.app == Some(App::Tasks) && desktop.pending_end_task.is_some() =>
+                {
+                    confirm_end_task(&mut desktop, false);
                     needs_redraw = true;
                 }
                 b'y' | b'Y' if desktop.app == Some(App::Disks) && desktop.pending_format => {
@@ -1104,6 +1151,26 @@ fn handle_files_click(desktop: &mut Desktop, mouse: mouse::MouseState) -> bool {
 fn handle_tasks_click(desktop: &mut Desktop, mouse: mouse::MouseState) -> bool {
     let left = desktop.window_x;
     let top = desktop.window_y;
+    if desktop.pending_end_task.is_some() {
+        let dialog_width = desktop.window_width.min(360) as i32;
+        let dialog_x = left + (desktop.window_width as i32 - dialog_width) / 2;
+        let dialog_y = top + desktop.window_height as i32 / 2 - 48;
+        if (dialog_x..dialog_x + dialog_width).contains(&mouse.x)
+            && (dialog_y..dialog_y + 96).contains(&mouse.y)
+        {
+            if (dialog_y + 52..dialog_y + 86).contains(&mouse.y) {
+                let confirm_x = dialog_x + dialog_width / 2 - 100;
+                let cancel_x = dialog_x + dialog_width / 2 + 8;
+                if (confirm_x..confirm_x + 92).contains(&mouse.x) {
+                    confirm_end_task(desktop, true);
+                } else if (cancel_x..cancel_x + 80).contains(&mouse.x) {
+                    confirm_end_task(desktop, false);
+                }
+            }
+            return true;
+        }
+        return false;
+    }
     if (left + 10..left + 142).contains(&mouse.x)
         && (top + 74..top + 74 + 4 * 38).contains(&mouse.y)
     {
@@ -1113,7 +1180,43 @@ fn handle_tasks_click(desktop: &mut Desktop, mouse: mouse::MouseState) -> bool {
             return true;
         }
     }
+    if desktop.task_tab == 1 {
+        let visible_rows =
+            (desktop.window_height.saturating_sub(146) / 28).min(crate::scheduler::MAX_PROCESSES);
+        if mouse.y >= top + 146
+            && mouse.x >= left + desktop.window_width as i32 - 92
+            && mouse.x < left + desktop.window_width as i32 - 12
+        {
+            let row = ((mouse.y - (top + 146)) / 28) as usize;
+            if row >= visible_rows {
+                return false;
+            }
+            let mut processes =
+                [crate::scheduler::ProcessInfo::EMPTY; crate::scheduler::MAX_PROCESSES];
+            let count = crate::scheduler::process_snapshot(&mut processes);
+            if let Some(process) = processes[..count].get(row) {
+                if process.status != crate::scheduler::ProcessStatus::Exited {
+                    desktop.pending_end_task = Some(process.pid);
+                }
+                return true;
+            }
+        }
+    }
     false
+}
+
+fn confirm_end_task(desktop: &mut Desktop, confirm: bool) {
+    let Some(pid) = desktop.pending_end_task.take() else {
+        return;
+    };
+    if !confirm {
+        desktop.task_message = "TERMINATION CANCELLED";
+        return;
+    }
+    desktop.task_message = match crate::scheduler::terminate(pid) {
+        Ok(()) => "PROCESS TERMINATED",
+        Err(error) => error,
+    };
 }
 
 fn handle_disks_click(desktop: &mut Desktop, mouse: mouse::MouseState) -> bool {
@@ -1562,6 +1665,8 @@ fn draw_window(
             &desktop.cpu_history,
             desktop.cpu_sample_count,
             desktop.cpu_next_sample,
+            desktop.pending_end_task,
+            desktop.task_message,
             x,
             y,
             width,
@@ -1877,6 +1982,8 @@ fn draw_tasks(
     cpu_history: &[u8; CPU_HISTORY_LEN],
     cpu_sample_count: usize,
     cpu_next_sample: usize,
+    pending_end_task: Option<u32>,
+    task_message: &str,
     x: usize,
     y: usize,
     width: usize,
@@ -1948,27 +2055,142 @@ fn draw_tasks(
             cpu_next_sample,
         ),
         1 => {
-            draw_card(screen, content_x, y + 78, content_width, 148);
+            let visible_rows =
+                (height.saturating_sub(146) / 28).min(crate::scheduler::MAX_PROCESSES);
+            let card_height = 82 + visible_rows * 28;
+            draw_card(screen, content_x, y + 78, content_width, card_height);
             screen.draw_text(content_x + 16, y + 96, "PROCESS LIST", COLOR_TEXT);
             screen.draw_text(
                 content_x + 16,
                 y + 124,
-                "PID  NAME  STATUS  SIZE  MEMORY  LOCAL AI",
+                "PID  NAME  STATUS  MEM KB",
                 COLOR_MUTED,
             );
+            let mut processes =
+                [crate::scheduler::ProcessInfo::EMPTY; crate::scheduler::MAX_PROCESSES];
+            let count = crate::scheduler::process_snapshot(&mut processes);
+            let rows = count.min(visible_rows);
+            if rows == 0 {
+                screen.draw_text(content_x + 16, y + 158, "NO USER PROCESSES", COLOR_MUTED);
+            }
+            let end_x = content_x + content_width.saturating_sub(88);
+            for (index, process) in processes[..rows].iter().enumerate() {
+                let row_y = y + 146 + index * 28;
+                let hovered = mouse.x >= end_x as i32
+                    && mouse.x < (end_x + 76) as i32
+                    && mouse.y >= row_y as i32
+                    && mouse.y < (row_y + 24) as i32;
+                screen.draw_text(content_x + 16, row_y + 7, "PID", COLOR_MUTED);
+                draw_u64(
+                    screen,
+                    content_x + 40,
+                    row_y + 7,
+                    process.pid as u64,
+                    &mut [0; 20],
+                    COLOR_TEXT,
+                );
+                let name = process.name();
+                let name_length = name.len().min(18);
+                screen.draw_text(content_x + 72, row_y + 7, &name[..name_length], COLOR_TEXT);
+                screen.draw_text(
+                    content_x + 190,
+                    row_y + 7,
+                    process.status.label(),
+                    COLOR_MUTED,
+                );
+                draw_u64(
+                    screen,
+                    content_x + 270,
+                    row_y + 7,
+                    process.memory_bytes as u64 / 1024,
+                    &mut [0; 20],
+                    COLOR_TEXT,
+                );
+                if process.status == crate::scheduler::ProcessStatus::Exited {
+                    screen.draw_text(end_x + 10, row_y + 7, "EXITED", COLOR_MUTED);
+                } else {
+                    draw_rounded_rect(
+                        screen,
+                        end_x,
+                        row_y + 1,
+                        76,
+                        22,
+                        6,
+                        if hovered {
+                            (248, 113, 113)
+                        } else {
+                            (127, 45, 58)
+                        },
+                    );
+                    screen.draw_text(end_x + 12, row_y + 8, "END TASK", COLOR_TEXT);
+                }
+            }
             screen.draw_text(
                 content_x + 16,
-                y + 158,
-                "PROCESS MANAGER NOT AVAILABLE",
+                y + 78 + card_height,
+                task_message,
                 COLOR_ACCENT,
             );
-            screen.draw_text(
-                content_x + 16,
-                y + 180,
-                "SCHEDULER TASKS ARE TEST-ONLY, NOT USER PROCESSES",
-                COLOR_MUTED,
-            );
-            screen.draw_text(content_x + 16, y + 202, "END TASK DISABLED", COLOR_MUTED);
+
+            if let Some(pid) = pending_end_task {
+                let dialog_width = width.min(360);
+                let dialog_x = x + (width - dialog_width) / 2;
+                let dialog_y = y + height / 2 - 48;
+                draw_rounded_rect(
+                    screen,
+                    dialog_x,
+                    dialog_y,
+                    dialog_width,
+                    96,
+                    10,
+                    (71, 29, 39),
+                );
+                screen.draw_text(
+                    dialog_x + 16,
+                    dialog_y + 16,
+                    "END THIS PROCESS?",
+                    COLOR_TEXT,
+                );
+                screen.draw_text(dialog_x + 16, dialog_y + 34, "PID", COLOR_MUTED);
+                draw_u64(
+                    screen,
+                    dialog_x + 40,
+                    dialog_y + 34,
+                    pid as u64,
+                    &mut [0; 20],
+                    COLOR_TEXT,
+                );
+                draw_rounded_rect(
+                    screen,
+                    dialog_x + dialog_width / 2 - 100,
+                    dialog_y + 58,
+                    92,
+                    28,
+                    7,
+                    (185, 55, 71),
+                );
+                draw_rounded_rect(
+                    screen,
+                    dialog_x + dialog_width / 2 + 8,
+                    dialog_y + 58,
+                    80,
+                    28,
+                    7,
+                    COLOR_PANEL_LIGHT,
+                );
+                screen.draw_text(
+                    dialog_x + dialog_width / 2 - 81,
+                    dialog_y + 68,
+                    "CONFIRM",
+                    COLOR_TEXT,
+                );
+                screen.draw_text(
+                    dialog_x + dialog_width / 2 + 24,
+                    dialog_y + 68,
+                    "CANCEL",
+                    COLOR_TEXT,
+                );
+            }
         }
         2 => {
             draw_card(screen, content_x, y + 78, content_width, 148);
@@ -2180,18 +2402,34 @@ fn draw_task_overview(
 
     draw_card(screen, x, y + 292, width, 92);
     screen.draw_text(x + 16, y + 308, "PROCESS LIST", COLOR_TEXT);
-    screen.draw_text(
-        x + 16,
-        y + 334,
-        "PID   NAME   STATUS   SIZE   %MEM   LOCAL AI",
-        COLOR_MUTED,
-    );
-    screen.draw_text(
-        x + 16,
-        y + 358,
-        "PROCESS TABLE UNAVAILABLE  |  END TASK DISABLED",
-        COLOR_MUTED,
-    );
+    screen.draw_text(x + 16, y + 334, "PID  NAME  STATUS  MEM KB", COLOR_MUTED);
+    let mut processes = [crate::scheduler::ProcessInfo::EMPTY; crate::scheduler::MAX_PROCESSES];
+    let count = crate::scheduler::process_snapshot(&mut processes);
+    if count == 0 {
+        screen.draw_text(x + 16, y + 358, "NO USER PROCESSES", COLOR_MUTED);
+    }
+    for (index, process) in processes[..count.min(2)].iter().enumerate() {
+        let row_y = y + 352 + index * 16;
+        draw_u64(
+            screen,
+            x + 16,
+            row_y,
+            process.pid as u64,
+            &mut [0; 20],
+            COLOR_TEXT,
+        );
+        let name = process.name();
+        screen.draw_text(x + 52, row_y, &name[..name.len().min(16)], COLOR_TEXT);
+        screen.draw_text(x + 154, row_y, process.status.label(), COLOR_MUTED);
+        draw_u64(
+            screen,
+            x + 238,
+            row_y,
+            process.memory_bytes as u64 / 1024,
+            &mut [0; 20],
+            COLOR_TEXT,
+        );
+    }
 
     draw_card(screen, x, y + 394, width, 58);
     draw_rounded_rect(screen, x + 12, y + 406, 34, 34, 10, (14, 116, 144));

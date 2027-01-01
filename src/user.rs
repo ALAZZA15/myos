@@ -15,6 +15,10 @@ unsafe extern "C" {
     static initrd_user_elf_end: u8;
     static initrd_scheduler_elf_start: u8;
     static initrd_scheduler_elf_end: u8;
+    static initrd_worker_elf_start: u8;
+    static initrd_worker_elf_end: u8;
+    static initrd_fault_elf_start: u8;
+    static initrd_fault_elf_end: u8;
 }
 
 pub fn run_test() -> Result<(), &'static str> {
@@ -150,6 +154,14 @@ pub fn run_scheduler_test() -> Result<(), &'static str> {
     crate::scheduler::run_preemption_test(image)
 }
 
+pub fn builtin_process_image(name: &str) -> Result<Option<&'static [u8]>, &'static str> {
+    match name {
+        "worker" | "worker.elf" => Ok(Some(embedded_worker_elf()?)),
+        "fault" | "fault.elf" => Ok(Some(embedded_fault_elf()?)),
+        _ => Ok(None),
+    }
+}
+
 fn embedded_scheduler_elf() -> Result<&'static [u8], &'static str> {
     let start = core::ptr::addr_of!(initrd_scheduler_elf_start);
     let end = core::ptr::addr_of!(initrd_scheduler_elf_end);
@@ -160,5 +172,31 @@ fn embedded_scheduler_elf() -> Result<&'static [u8], &'static str> {
         return Err("initrd ELF scheduler kosong");
     }
     // SAFETY: linker symbols bracket the read-only scheduler ELF embedded by initrd.asm.
+    Ok(unsafe { slice::from_raw_parts(start, image_size) })
+}
+
+fn embedded_worker_elf() -> Result<&'static [u8], &'static str> {
+    let start = core::ptr::addr_of!(initrd_worker_elf_start);
+    let end = core::ptr::addr_of!(initrd_worker_elf_end);
+    let image_size = (end as usize)
+        .checked_sub(start as usize)
+        .ok_or("rentang initrd worker ELF tidak valid")?;
+    if image_size == 0 {
+        return Err("initrd worker ELF kosong");
+    }
+    // SAFETY: linker symbols bracket the read-only worker ELF embedded by initrd.asm.
+    Ok(unsafe { slice::from_raw_parts(start, image_size) })
+}
+
+fn embedded_fault_elf() -> Result<&'static [u8], &'static str> {
+    let start = core::ptr::addr_of!(initrd_fault_elf_start);
+    let end = core::ptr::addr_of!(initrd_fault_elf_end);
+    let image_size = (end as usize)
+        .checked_sub(start as usize)
+        .ok_or("rentang initrd fault ELF tidak valid")?;
+    if image_size == 0 {
+        return Err("initrd fault ELF kosong");
+    }
+    // SAFETY: linker symbols bracket the read-only fault-test ELF embedded by initrd.asm.
     Ok(unsafe { slice::from_raw_parts(start, image_size) })
 }

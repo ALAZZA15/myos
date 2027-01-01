@@ -371,7 +371,15 @@ extern "C" fn irq_dispatch(irq: u32, context: usize) -> usize {
     if irq >= 16 {
         return context;
     }
-    if irq == 0 && IDLE_WAIT_ACTIVE.load(Ordering::Acquire) {
+    // SAFETY: irq stubs pass the saved general-register frame; CS follows
+    // the fifteen saved registers and the interrupted RIP.
+    let saved_cs = unsafe { ((context as *const u64).add(16)).read_unaligned() };
+    let from_user = saved_cs & 3 == 3;
+    if irq == 0
+        && !from_user
+        && crate::scheduler::is_kernel_context()
+        && IDLE_WAIT_ACTIVE.load(Ordering::Acquire)
+    {
         IDLE_TICKS.fetch_add(1, Ordering::Relaxed);
     }
     if !crate::apic::is_enabled() && is_spurious_irq(irq) {
@@ -391,7 +399,7 @@ extern "C" fn irq_dispatch(irq: u32, context: usize) -> usize {
         send_eoi(irq);
     }
     if irq == 0 {
-        crate::scheduler::on_timer(context)
+        crate::scheduler::on_timer(context, from_user)
     } else {
         context
     }

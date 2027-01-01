@@ -19,14 +19,18 @@ GNU ld, grub-mkrescue, grub-pc-bin, xorriso, mtools, dan QEMU.
   IDT/exception, PIC, timer, keyboard/mouse PS/2, PMM, VMM, heap, userspace
   Ring 3, syscall, serta loader ELF64 executable dasar tersedia. Program user
   dapat dimuat dari image ELF read-only yang di-embed saat build.
-- **Tahap 1.5 — scheduler dan loader ELF:** scheduler round-robin preemptive
-  timer dengan kapasitas dua task uji, stack Ring 0 terpisah per task, context
-  switch Ring 3, dan pemulihan task saat exit/fault tersedia. Loader hanya
-  menerima ELF64 little-endian x86_64 `ET_EXEC` statis, memetakan `PT_LOAD`,
+- **Tahap 1.5 — scheduler, proses, dan loader ELF:** scheduler round-robin
+  preemptive berbasis timer memiliki kapasitas tetap delapan proses, PID,
+  nama/status, ukuran mapping userspace, address space dan stack Ring 0
+  terpisah. Timer dapat beralih dari konteks kernel GUI ke Ring 3 dan kembali;
+  exit, End Task, serta exception proses membersihkan address space tanpa
+  menghentikan kernel. ELF64 little-endian x86_64 `ET_EXEC` statis dimuat dari
+  initrd atau berkas MyOSFS melalui Terminal `exec`; loader memetakan `PT_LOAD`,
   menolak rentang/overlap/flag W+X yang tidak aman, dan membuat stack user.
-  ELF dinamis/interpreter belum didukung. Ini fondasi, belum process manager
-  atau ABI userspace stabil. Context switch menyimpan register umum dan frame
-  iret; state FPU/SIMD belum disimpan.
+  ELF dinamis/interpreter belum didukung. Context switch menyimpan register
+  umum dan frame iret; state FPU/SIMD, SMP, prioritas, dan syscall process
+  manager belum didukung. Task Manager Pulse membaca data proses scheduler
+  langsung, dan End Task meminta konfirmasi.
 - **Tahap 2 — bus dan fondasi driver:** selesai dan telah dikonfirmasi lulus
   oleh pengguna. Implementasi serta batasan saat ini dijelaskan di bawah.
 
@@ -36,7 +40,13 @@ Build image boot:
     make run
 
 Di shell serial, jalankan `user-test`, `scheduler-test`,
-`user-fault-test`, `user-protection-test`, dan `user-isolation-test`.
+`user-fault-test`, `user-protection-test`, dan `user-isolation-test`. Untuk
+uji proses interaktif, jalankan `gui`, buka Terminal, lalu jalankan
+`exec worker` (proses CPU-bound dari initrd) atau `exec fault` (program uji
+yang sengaja memicu invalid opcode). Buka Pulse > Processes untuk melihat PID,
+status, dan memori; End Task menampilkan dialog konfirmasi sebelum proses
+dihentikan. `exec <nama.elf>` juga membaca ELF dari VFS/MyOSFS (ukuran file
+dibatasi kapasitas MyOSFS saat ini, 4 KiB).
 Untuk memeriksa fallback PIC:
 
     qemu-system-x86_64 -cdrom myos.iso -m 256M -cpu qemu64,-apic -serial stdio -no-reboot
@@ -44,9 +54,12 @@ Untuk memeriksa fallback PIC:
 Kriteria Tahap 1.5: `user-test` menampilkan
 `ELF64 Ring 3 loader and syscall test passed.` dan `scheduler-test` menampilkan
 `Round-robin timer preemption passed` dengan jumlah perpindahan lebih dari nol.
-Tes fault, proteksi, dan isolasi harus tetap lulus. ELF executable user dibangun
-terpisah dengan `userspace.ld`, lalu dimasukkan sebagai image initrd read-only
-ke kernel; bukan lagi image kode statis satu halaman.
+Tes fault, proteksi, dan isolasi harus tetap lulus. Di GUI, `worker` harus
+muncul sebagai proses aktif dan berubah ke `EXITED` hanya setelah End Task
+dikonfirmasi; `fault` harus berakhir sebagai `EXITED` setelah exception tanpa
+membuat kernel/GUI berhenti. ELF executable dibangun terpisah dengan
+`userspace.ld`, lalu dimasukkan sebagai image initrd read-only ke kernel atau
+dibaca dari VFS; loader tidak bergantung pada image kode statis satu halaman.
 
 ## Tahap 2: bus dan fondasi driver
 
@@ -170,7 +183,10 @@ sebagian saat komponen digambar, tetapi bukan page-flip hardware. Framebuffer
 oleh QEMU dinormalisasi agar palet RGB tampil benar.
 
 Terminal desktop mendukung `help`, `ls`, `cat <nama>`, `write <nama> <teks>`,
-`rm <nama>`, `clear`, `echo <teks>`, dan `myosfs`. Perintah `rm` meminta
+`rm <nama>`, `exec <nama>`, `clear`, `echo <teks>`, dan `myosfs`. `exec worker`
+memulai proses CPU-bound dari initrd; `exec fault` menjalankan proses yang
+sengaja fault untuk memverifikasi isolasi exception. Nama ELF lain dibaca dari
+MyOSFS dan harus muat dalam batas file 4 KiB saat ini. Perintah `rm` meminta
 konfirmasi dengan mengetik `YES` pada baris berikutnya. File Manager mendukung
 pilih/pratinjau, create, copy (`COPY-<nama>`), rename (nama baru lalu konfirmasi
 `Y`/`N`), dan delete dengan dialog konfirmasi. Rename memakai copy lalu delete
@@ -182,11 +198,13 @@ dikelola File Manager.
 
 Task Manager memiliki Overview, Processes, Storage, dan AI Analytics. Ia
 menampilkan free/allocated PMM frame range dan heap kernel yang tersedia.
-Rentang PMM bukan kapasitas RAM fisik terpasang. Overview menampilkan
-sparkline dari estimasi CPU tick/idle yang terukur; process table/End Task
-belum tersedia karena scheduler saat ini hanya scheduler uji, bukan process
-manager. AI Assistant dan AI Analytics menandai model/runtime lokal sebagai
-belum berjalan. Disk Manager menampilkan
+Rentang PMM bukan kapasitas RAM fisik terpasang. CPU% dihitung dari selisih
+tick timer dan tick idle kernel; resolusinya mengikuti timer PIT/APIC, bukan
+counter siklus perangkat keras. Tab Processes menampilkan proses Ring 3 nyata
+(PID, nama, status, dan halaman userspace + stack terpetakan) serta End Task
+dengan konfirmasi. Proses yang exit atau fault tampil sebagai `EXITED`; slot
+tersebut dapat dipakai ulang. AI Assistant dan AI Analytics menandai
+model/runtime lokal sebagai belum berjalan. Disk Manager menampilkan
 kapasitas disk AHCI, peta rentang partisi GPT, jumlah/data file MyOSFS, serta
 kuota slot file; kuota file bukan ruang kosong partisi. Format meminta
 konfirmasi `Y`/`N`; pembuatan/penghapusan partisi belum tersedia. Settings
@@ -238,11 +256,12 @@ berukuran 72 byte dan membawa versi ABI serta PCI ID, class, BAR, dan IRQ.
 Error dikembalikan sebagai nilai negatif. Enumerasi tidak memberikan hak
 untuk memetakan BAR atau mengendalikan perangkat.
 
-Ini masih fondasi/demo: scheduler memiliki kapasitas dua task dan diuji dengan
-program CPU-bound; belum tersedia process manager, runtime/API Rust userspace
-yang stabil, atau dukungan program pihak ketiga. Karena itu, agent AI belum
-aman dijalankan sebagai aplikasi umum. Tahap 4 (USB) belum dimulai; lanjutkan
-hanya setelah pengguna mengonfirmasi Tahap 3 lulus.
+Ini masih fondasi/demo: scheduler memiliki kapasitas delapan proses dan belum
+menyediakan runtime/API Rust userspace stabil, pemuatan dinamis, atau dukungan
+program pihak ketiga. Daftar Pulse hanya melaporkan proses Ring 3 yang
+dijalankan scheduler; layanan kernel seperti GUI tidak dipalsukan sebagai
+proses terpisah. Agent AI belum aman dijalankan sebagai aplikasi umum. Tahap A
+perlu dikonfirmasi pengguna sebelum pekerjaan Tahap B dimulai.
 
 Perintah pengujian shell: `pmm-test`, `heap-test`, `user-test`,
 `user-fault-test`, `user-isolation-test`, `user-protection-test`,

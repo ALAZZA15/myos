@@ -42,9 +42,11 @@ impl LoadSegment {
     };
 }
 
+#[derive(Clone, Copy)]
 pub struct LoadedImage {
     pub entry: u64,
     pub stack_pointer: u64,
+    pub memory_bytes: usize,
 }
 
 pub fn load(image: &[u8]) -> Result<LoadedImage, &'static str> {
@@ -113,7 +115,13 @@ pub fn load(image: &[u8]) -> Result<LoadedImage, &'static str> {
         let memory_size = usize::try_from(read_u64(image, offset + 40)?)
             .map_err(|_| "ukuran memori segmen ELF terlalu besar")?;
         let alignment = read_u64(image, offset + 48)?;
-        if memory_size == 0 || file_size > memory_size {
+        if memory_size == 0 {
+            if file_size == 0 {
+                continue;
+            }
+            return Err("ukuran segmen ELF tidak valid");
+        }
+        if file_size > memory_size {
             return Err("ukuran segmen ELF tidak valid");
         }
         if alignment > 1
@@ -198,6 +206,7 @@ pub fn load(image: &[u8]) -> Result<LoadedImage, &'static str> {
     Ok(LoadedImage {
         entry,
         stack_pointer: USER_ADDRESS_MAX,
+        memory_bytes: total_mapped.saturating_add((USER_STACK_PAGES * PAGE_SIZE) as usize),
     })
 }
 

@@ -25,7 +25,19 @@ scheduler-test.o: scheduler_test.asm
 scheduler-test.elf: scheduler-test.o userspace.ld
 	$(LD) -nostdlib -static -z noexecstack -e scheduler_program_start -T userspace.ld -o $@ scheduler-test.o
 
-initrd.o: initrd.asm user-test.elf scheduler-test.elf
+process-worker.o: process_worker.asm
+	$(ASM) -f elf64 $< -o $@
+
+process-worker.elf: process-worker.o userspace.ld
+	$(LD) -nostdlib -static -z noexecstack -e process_worker_start -T userspace.ld -o $@ process-worker.o
+
+process-fault.o: process_fault.asm
+	$(ASM) -f elf64 $< -o $@
+
+process-fault.elf: process-fault.o userspace.ld
+	$(LD) -nostdlib -static -z noexecstack -e process_fault_start -T userspace.ld -o $@ process-fault.o
+
+initrd.o: initrd.asm user-test.elf scheduler-test.elf process-worker.elf process-fault.elf
 	$(ASM) -f elf64 initrd.asm -o $@
 
 myos.bin: rust boot.o isr.o userspace.o initrd.o linker.ld
@@ -55,4 +67,4 @@ run-storage: myos.iso $(TEST_DISK)
 		-device ide-hd,drive=myosdisk,bus=ahci.0
 
 clean:
-	rm -rf target iso *.o user-test.elf scheduler-test.elf myos.bin myos.iso
+	rm -rf target iso *.o user-test.elf scheduler-test.elf process-worker.elf process-fault.elf myos.bin myos.iso
