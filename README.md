@@ -99,7 +99,10 @@ tidak ada match PCI karena belum ada driver PCI yang didaftarkan.
 Tahap 3 telah diimplementasikan dan diuji di QEMU. Trait `BlockDevice` dan
 driver AHCI polling mendukung satu disk SATA, transfer sektor 512 byte, serta
 buffer DMA. Pembaca GPT memvalidasi CRC header dan tabel primer, rentang LBA,
-serta mencari partisi dengan GUID tipe MyOSFS. GPT cadangan belum digunakan.
+serta mencari partisi dengan GUID tipe MyOSFS. GPT cadangan dibaca sebagai area tabel cadangan tetapi operasi pembuatan dan
+penghapusan partisi saat ini menulis ulang tabel primer dan cadangan. GUI
+Sectors menampilkan kontrol CREATE/DELETE dan selalu meminta konfirmasi Y/N
+sebelum operasi tersebut dijalankan.
 
 Filesystem **MyOS** dapat berjalan di RAM bila partisi/disk tidak tersedia,
 atau dimount persisten dari partisi MyOSFS. Format MyOSFS memiliki superblock
@@ -143,7 +146,9 @@ Batasan: AHCI masih polling dan hanya memakai satu port/disk pertama yang
 berhasil diinisialisasi; tidak ada hotplug, antrian perintah, atau flush/cache
 barrier. MyOSFS fixed-capacity ini belum memiliki journaling atau transaksi
 atomik, sehingga mati daya ketika sedang menulis dapat merusak metadata/isi.
-Belum ada pembuatan atau penghapusan partisi GPT dari OS.
+Pembuatan dan penghapusan partisi GPT tersedia dari GUI Sectors. Operasi
+destruktif selalu meminta konfirmasi Y/N sebelum tabel primer dan cadangan
+ditulis ulang.
 
 Sudah tersedia: boot, console VGA/serial, IDT + exception, PIC, timer,
 keyboard dan mouse PS/2, PMM (frame allocator), VMM (pemetaan halaman 4 KiB),
@@ -220,7 +225,8 @@ tersebut dapat dipakai ulang. AI Assistant dan AI Analytics menandai
 model/runtime lokal sebagai belum berjalan. Disk Manager menampilkan
 kapasitas disk AHCI, peta rentang partisi GPT, jumlah/data file MyOSFS, serta
 kuota slot file; kuota file bukan ruang kosong partisi. Format meminta
-konfirmasi `Y`/`N`; pembuatan/penghapusan partisi belum tersedia. Settings
+konfirmasi `Y`/`N`; kontrol CREATE/DELETE partisi meminta konfirmasi Y/N
+sebelum tabel GPT primer dan cadangan ditulis ulang. Settings
 menampilkan kartu Display, Network, Bluetooth, Driver Packages, dan AI
 Permissions serta menyatakan layanan yang belum tersedia.
 
@@ -261,7 +267,7 @@ layanan yang tersedia, menu cepat membuka aplikasi, dan kedua preset Tuner
 berhasil diganti bolak-balik. Preset default adalah Modern Dock dan belum
 persisten lintas boot. Status jaringan, Bluetooth, dan AI tetap OFF/N/A/IDLE
 karena backend-nya belum tersedia. Bagian ini tidak menambahkan dukungan
-pembuatan atau penghapusan partisi GPT.
+pembuatan atau penghapusan partisi GPT dengan konfirmasi Y/N.
 
 Uji userspace: `user-test` menjalankan program Ring 3 yang menggunakan syscall
 console dan MyOSFS (write, read, list), memastikan syscall delete ditolak

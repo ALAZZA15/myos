@@ -1,4 +1,7 @@
 //! Desktop grafis dengan terminal dan file manager MyOS.
+mod layout;
+mod types;
+
 use crate::{
     framebuffer::{self, Framebuffer},
     gpt, keyboard, mouse,
@@ -6,10 +9,12 @@ use crate::{
     vfs::{self, FsError},
 };
 use alloc::vec::Vec;
+use layout::{app_menu_app_at, desktop_app_at, dock_app_at, dock_geometry};
+use types::{App, LayoutPreset};
 
 const WALLPAPER_WIDTH: usize = 768;
 const WALLPAPER_HEIGHT: usize = 576;
-const WALLPAPER: &[u8] = include_bytes!("../assets/wallpaper.rgb");
+const WALLPAPER: &[u8] = include_bytes!("../../assets/wallpaper.rgb");
 const ICON_WIDTH: usize = 40;
 const ICON_HEIGHT: usize = 36;
 const HISTORY_LINES: usize = 16;
@@ -28,20 +33,10 @@ const COLOR_ACCENT: (u8, u8, u8) = (56, 189, 248);
 const APP_MENU_BUTTON_X: usize = 144;
 const APP_MENU_BUTTON_WIDTH: usize = 54;
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum LayoutPreset {
-    ModernDock,
-    ClassicPanel,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum App {
-    Terminal,
-    Files,
-    Tasks,
-    Disks,
-    Settings,
-    Ai,
+#[derive(Clone, Copy)]
+enum PartitionAction {
+    Create,
+    Delete(u32),
 }
 
 fn app_name(app: App) -> &'static str {
@@ -64,27 +59,14 @@ const DESKTOP_APPS: [App; 6] = [
     App::Ai,
 ];
 
-impl App {
-    const fn index(self) -> usize {
-        match self {
-            Self::Terminal => 0,
-            Self::Files => 1,
-            Self::Tasks => 2,
-            Self::Disks => 3,
-            Self::Settings => 4,
-            Self::Ai => 5,
-        }
-    }
-}
-
 fn app_icon(app: App) -> &'static [u8] {
     match app {
-        App::Terminal => include_bytes!("../assets/terminal.rgba"),
-        App::Files => include_bytes!("../assets/files.rgba"),
-        App::Tasks => include_bytes!("../assets/tasks.rgba"),
-        App::Disks => include_bytes!("../assets/disks.rgba"),
-        App::Settings => include_bytes!("../assets/settings.rgba"),
-        App::Ai => include_bytes!("../assets/ai.rgba"),
+        App::Terminal => include_bytes!("../../assets/terminal.rgba"),
+        App::Files => include_bytes!("../../assets/files.rgba"),
+        App::Tasks => include_bytes!("../../assets/tasks.rgba"),
+        App::Disks => include_bytes!("../../assets/disks.rgba"),
+        App::Settings => include_bytes!("../../assets/settings.rgba"),
+        App::Ai => include_bytes!("../../assets/ai.rgba"),
     }
 }
 
@@ -602,6 +584,8 @@ struct Desktop {
     normal_height: usize,
     maximized: bool,
     pending_format: bool,
+    pending_partition_action: Option<PartitionAction>,
+    selected_partition: Option<u32>,
     drag_offset: Option<(i32, i32)>,
     terminal: Terminal,
     files: FilesApp,
@@ -639,6 +623,8 @@ impl Desktop {
             normal_height: window_height,
             maximized: false,
             pending_format: false,
+            pending_partition_action: None,
+            selected_partition: None,
             drag_offset: None,
             terminal: Terminal::new(),
             files: FilesApp::new(),
@@ -708,6 +694,8 @@ impl Desktop {
         self.window_order[self.window_count] = Some(app);
         self.window_count += 1;
         self.pending_format = false;
+        self.pending_partition_action = None;
+        self.selected_partition = None;
         self.drag_offset = None;
         self.save_active_bounds();
         if app == App::Files && was_open.is_none() {
@@ -783,6 +771,7 @@ impl Desktop {
             self.saved_windows[app.index()] = None;
         }
         self.pending_format = false;
+        self.pending_partition_action = None;
         self.drag_offset = None;
         self.app = self.window_order[..self.window_count]
             .last()
@@ -930,6 +919,20 @@ pub fn run() -> Result<(), &'static str> {
                 }
                 b'n' | b'N' if desktop.app == Some(App::Disks) && desktop.pending_format => {
                     confirm_format(&mut desktop, false);
+                    needs_redraw = true;
+                }
+                b'y' | b'Y'
+                    if desktop.app == Some(App::Disks)
+                        && desktop.pending_partition_action.is_some() =>
+                {
+                    confirm_partition_action(&mut desktop, true);
+                    needs_redraw = true;
+                }
+                b'n' | b'N'
+                    if desktop.app == Some(App::Disks)
+                        && desktop.pending_partition_action.is_some() =>
+                {
+                    confirm_partition_action(&mut desktop, false);
                     needs_redraw = true;
                 }
                 b'y' | b'Y'
@@ -1333,15 +1336,56 @@ fn confirm_end_task(desktop: &mut Desktop, confirm: bool) {
 }
 
 fn handle_disks_click(desktop: &mut Desktop, mouse: mouse::MouseState) -> bool {
-    if desktop.pending_format {
+    if desktop.pending_format || desktop.pending_partition_action.is_some() {
         return false;
     }
     let left = desktop.window_x;
     let top = desktop.window_y;
     let right = left + desktop.window_width as i32;
+    if (right - 332..right - 234).contains(&mouse.x)
+        && (top + 48..top + 84).contains(&mouse.y)
+    {
+        desktop.pending_partition_action = Some(PartitionAction::Create);
+        return true;
+    }
+    if (right - 232..right - 134).contains(&mouse.x)
+        && (top + 48..top + 84).contains(&mouse.y)
+    {
+        if let Some(index) = desktop.selected_partition {
+            desktop.pending_partition_action = Some(PartitionAction::Delete(index));
+        } else {
+            desktop.files.message = "SELECT A PARTITION FIRST";
+        }
+        return true;
+    }
     if (right - 120..right - 22).contains(&mouse.x) && (top + 48..top + 84).contains(&mouse.y) {
         desktop.pending_format = true;
         return true;
+    }
+    let row_top = top + 244;
+    let row_height = 24;
+    if mouse.x >= left + 22 && mouse.x < right - 22 {
+        for index in 0..128 {
+            let row_y = row_top + index as i32 * row_height;
+            if (row_y..row_y + row_height).contains(&mouse.y) {
+                let mut selected = None;
+                let mut row = 0usize;
+                let Some(device) = crate::block::device() else {
+                    return false;
+                };
+                let _ = gpt::enumerate(device, |partition| {
+                    if row == index {
+                        selected = Some(partition.index);
+                    }
+                    row += 1;
+                });
+                if let Some(index) = selected {
+                    desktop.selected_partition = Some(index);
+                    desktop.files.message = "PARTITION SELECTED";
+                    return true;
+                }
+            }
+        }
     }
     false
 }
@@ -1366,55 +1410,73 @@ fn confirm_format(desktop: &mut Desktop, confirm: bool) {
     }
 }
 
-fn dock_app_at(x: i32, width: usize, preset: LayoutPreset) -> Option<App> {
-    let (start, button, gap) = dock_geometry(width, preset);
-    let offset = x - start as i32;
-    if offset < 0 || offset >= (DESKTOP_APPS.len() * (button + gap) - gap) as i32 {
-        return None;
-    }
-    let index = offset as usize / (button + gap);
-    if offset as usize % (button + gap) >= button {
-        return None;
-    }
-    DESKTOP_APPS.get(index).copied()
-}
-
-fn desktop_app_at(x: i32, y: i32) -> Option<App> {
-    if !(28..124).contains(&x) || y < 78 || y >= 78 + 6 * 82 {
-        return None;
-    }
-    match (y - 78) / 82 {
-        0 => Some(App::Terminal),
-        1 => Some(App::Files),
-        2 => Some(App::Tasks),
-        3 => Some(App::Disks),
-        4 => Some(App::Settings),
-        5 => Some(App::Ai),
-        _ => None,
-    }
-}
-
-fn app_menu_app_at(x: i32, y: i32) -> Option<App> {
-    let left = APP_MENU_BUTTON_X as i32;
-    let top = 44;
-    if !(left..left + 178).contains(&x) || !(top..top + 6 * 26 + 8).contains(&y) {
-        return None;
-    }
-    let row = ((y - top - 4) / 26) as usize;
-    DESKTOP_APPS.get(row).copied()
-}
-
-fn dock_geometry(width: usize, preset: LayoutPreset) -> (usize, usize, usize) {
-    let (button, gap) = match preset {
-        LayoutPreset::ModernDock => (48, 8),
-        LayoutPreset::ClassicPanel => (42, 5),
+fn confirm_partition_action(desktop: &mut Desktop, confirm: bool) {
+    let Some(action) = desktop.pending_partition_action.take() else {
+        return;
     };
-    let total = DESKTOP_APPS.len() * button + (DESKTOP_APPS.len() - 1) * gap;
-    let start = match preset {
-        LayoutPreset::ModernDock => width.saturating_sub(total) / 2,
-        LayoutPreset::ClassicPanel => 54.min(width.saturating_sub(total)),
+    if !confirm {
+        desktop.files.message = "PARTITION ACTION CANCELLED";
+        return;
+    }
+    let Some(device) = crate::block::device() else {
+        desktop.files.message = "NO STORAGE DEVICE";
+        return;
     };
-    (start, button, gap)
+    match action {
+        PartitionAction::Create => match gpt::largest_free_range(device) {
+            Ok(Some((first_lba, last_lba))) => {
+                match gpt::create_partition(device, gpt::MYOSFS_TYPE_GUID, first_lba, last_lba) {
+                    Ok(index) => {
+                        let mut format_error = None;
+                        match gpt::enumerate(device, |partition| {
+                            if partition.index == index {
+                                if let Err(error) = crate::myosfs::format_disk(*partition) {
+                                    format_error = Some(error);
+                                }
+                            }
+                        }) {
+                            Ok(_) => match format_error {
+                                Some(error) => desktop.files.message = error,
+                                None => {
+                                    desktop.selected_partition = Some(index);
+                                    desktop.files.message = "MYOSFS PARTITION CREATED";
+                                }
+                            },
+                            Err(error) => desktop.files.message = error,
+                        }
+                    }
+                    Err(error) => desktop.files.message = error,
+                }
+            }
+            Ok(None) => desktop.files.message = "NO FREE GPT RANGE",
+            Err(error) => desktop.files.message = error,
+        },
+        PartitionAction::Delete(index) => {
+            let mut is_myosfs = false;
+            let enumerate_result = gpt::enumerate(device, |partition| {
+                if partition.index == index && partition.type_guid == gpt::MYOSFS_TYPE_GUID {
+                    is_myosfs = true;
+                }
+            });
+            if enumerate_result.is_err() {
+                desktop.files.message = "GPT READ FAILED";
+                return;
+            }
+            if is_myosfs {
+                crate::myosfs::unmount_disk();
+            }
+            match gpt::delete_partition(device, index) {
+                Ok(()) => {
+                    desktop.selected_partition = None;
+                    desktop.files.message = "PARTITION DELETED";
+                    if is_myosfs {
+                        desktop.files.message = "MYOSFS PARTITION DELETED";
+                    }
+                }
+                Err(error) => desktop.files.message = error,
+            }
+        }
+    }
 }
 
 fn move_window(
@@ -2873,6 +2935,17 @@ fn draw_disks(
         );
         let row_y = y + 244 + partition_rows * 24;
         partition_rows += 1;
+        if desktop.selected_partition == Some(partition.index) {
+            draw_rounded_rect(
+                screen,
+                x + 14,
+                row_y - 2,
+                content_width.saturating_sub(28),
+                22,
+                4,
+                (30, 64, 76),
+            );
+        }
         screen.draw_text(
             x + 22,
             row_y,
@@ -2901,6 +2974,10 @@ fn draw_disks(
         draw_rounded_rect(screen, x + width - 122, y + 48, 100, 30, 7, (14, 116, 144));
         screen.draw_text(x + width - 108, y + 59, "FORMAT", COLOR_TEXT);
     }
+    draw_rounded_rect(screen, x + width - 332, y + 48, 98, 30, 7, (14, 116, 144));
+    screen.draw_text(x + width - 318, y + 59, "CREATE", COLOR_TEXT);
+    draw_rounded_rect(screen, x + width - 232, y + 48, 98, 30, 7, (127, 29, 29));
+    screen.draw_text(x + width - 218, y + 59, "DELETE", COLOR_TEXT);
     screen.draw_text(
         x + 22,
         y + height - 58,
@@ -2921,6 +2998,31 @@ fn draw_disks(
             (127, 29, 29),
         );
         screen.draw_text(x + 38, y + 226, "ERASE ALL MYOSFS FILES?", COLOR_TEXT);
+        screen.draw_text(
+            x + 38,
+            y + 250,
+            "PRESS Y TO CONFIRM OR N TO CANCEL",
+            COLOR_TEXT,
+        );
+    }
+    if let Some(action) = desktop.pending_partition_action {
+        draw_rounded_rect(
+            screen,
+            x + 24,
+            y + 210,
+            content_width.saturating_sub(48),
+            84,
+            9,
+            (127, 29, 29),
+        );
+        match action {
+            PartitionAction::Create => {
+                screen.draw_text(x + 38, y + 226, "CREATE GPT MYOSFS PARTITION?", COLOR_TEXT);
+            }
+            PartitionAction::Delete(_) => {
+                screen.draw_text(x + 38, y + 226, "DELETE SELECTED GPT PARTITION?", COLOR_TEXT);
+            }
+        }
         screen.draw_text(
             x + 38,
             y + 250,

@@ -139,6 +139,13 @@ pub fn is_persistent() -> bool {
     ROOT.state.with(|state| state.partition.is_some())
 }
 
+pub fn unmount_disk() {
+    ROOT.state.with(|state| {
+        state.partition = None;
+        state.files = [File::EMPTY; MAX_FILES];
+    });
+}
+
 pub fn usage() -> (usize, usize) {
     ROOT.state.with(|state| {
         state
